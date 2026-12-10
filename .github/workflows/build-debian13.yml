@@ -166,10 +166,10 @@ jobs:
           EOF
 
           sudo chown -R root:root "$PKG/usr/local" "$PKG/usr/lib" "$PKG/var/local/edcb" "$PKG/usr/share/doc/edcb"
-          chmod -R a+rX "$PKG/usr/local" "$PKG/var/local/edcb" "$PKG/usr/share/doc/edcb"
-          chmod 0644 "$PKG/usr/lib/systemd/system/edcb.service"
-          chmod 0644 "$PKG/DEBIAN/control"
-          chmod 0755 "$PKG/DEBIAN/postinst" "$PKG/DEBIAN/postrm"
+          sudo chmod -R a+rX "$PKG/usr/local" "$PKG/var/local/edcb" "$PKG/usr/share/doc/edcb"
+          sudo chmod 0644 "$PKG/usr/lib/systemd/system/edcb.service"
+          sudo chmod 0644 "$PKG/DEBIAN/control"
+          sudo chmod 0755 "$PKG/DEBIAN/postinst" "$PKG/DEBIAN/postrm"
 
           # 9. Check ELF dependencies
           find "$PKG/usr/local" -type f -print0 |
