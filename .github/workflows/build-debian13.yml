@@ -1,0 +1,37 @@
+name: Build EDCB Debian 13 AMD64
+
+on:
+  push:
+    branches:
+      - work-plus-s
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout EDCB
+        uses: actions/checkout@v4
+        with:
+          repository: NHKRoku/EDCB
+          ref: work-plus-s
+          path: edcb
+
+      - name: Checkout Material WebUI
+        uses: actions/checkout@v4
+        with:
+          repository: NHKRoku/EDCB_Material_WebUI
+          ref: E3
+          path: webui
+
+      - name: Show source versions
+        run: |
+          echo "EDCB:"
+          git -C edcb log -1 --oneline
+
+          echo "Material WebUI:"
+          git -C webui log -1 --oneline
