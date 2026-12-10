@@ -1,4 +1,3 @@
-
 name: EDCB + EMWUI E3 - Debian 13 AMD64
 
 on:
@@ -16,10 +15,10 @@ jobs:
     runs-on: ubuntu-24.04
 
     env:
-      PACKAGE_VERSION: 1.0.0
+      PACKAGE_VERSION: "1.0.0"
+      GITHUB_RUN_NUMBER: ${{ github.run_number }}
 
     steps:
-      # Checkout EDCB
       - name: Checkout EDCB
         uses: actions/checkout@v4
         with:
@@ -27,7 +26,6 @@ jobs:
           ref: work-plus-s
           path: edcb
 
-      # Checkout Material WebUI
       - name: Checkout EMWUI E3
         uses: actions/checkout@v4
         with:
@@ -35,235 +33,165 @@ jobs:
           ref: E3
           path: webui
 
-      # Build everything in Debian 13
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            build-essential \
+            make \
+            gcc \
+            g++ \
+            libc6-dev \
+            liblua5.2-dev \
+            lua-zlib \
+            libssl-dev \
+            zlib1g-dev \
+            curl \
+            ca-certificates \
+            dpkg-dev \
+            file \
+            adduser
+
       - name: Build EDCB and package
         shell: bash
         run: |
           set -euo pipefail
 
-          mkdir -p dist
+          mkdir -p "$GITHUB_WORKSPACE/dist"
 
-          docker run --rm \
-            --platform linux/amd64 \
-            -e PACKAGE_VERSION="$PACKAGE_VERSION" \
-            -e GITHUB_RUN_NUMBER="$GITHUB_RUN_NUMBER" \
-            -v "$GITHUB_WORKSPACE:/src" \
-            debian:trixie-slim \
-            bash -euxo pipefail -c '
+          # 1. Build EDCB
+          cd "$GITHUB_WORKSPACE/edcb/Document/Unix"
+          make -j"$(nproc)"
+          make extra -j"$(nproc)"
 
-              export DEBIAN_FRONTEND=noninteractive
+          # 2. Install into runner filesystem
+          sudo mkdir -p /var/local/edcb
+          sudo make install
+          sudo make install_extra
+          sudo make setup_ini
 
-              # Install build dependencies
-              apt-get update
+          # 3. Prepare package directory
+          PKG="/tmp/edcb-package"
+          sudo rm -rf "$PKG"
+          mkdir -p "$PKG/DEBIAN"
+          mkdir -p "$PKG/usr/local/bin"
+          mkdir -p "$PKG/usr/local/lib"
+          mkdir -p "$PKG/usr/lib/systemd/system"
+          mkdir -p "$PKG/var/local/edcb"
 
-              apt-get install -y \
-                build-essential \
-                make \
-                gcc \
-                g++ \
-                libc6-dev \
-                liblua5.2-dev \
-                lua-zlib \
-                libssl-dev \
-                zlib1g-dev \
-                curl \
-                ca-certificates \
-                dpkg-dev \
-                file \
-                adduser
+          cp -a /usr/local/bin/. "$PKG/usr/local/bin/"
+          if [ -d /usr/local/lib/edcb ]; then
+            cp -a /usr/local/lib/edcb "$PKG/usr/local/lib/"
+          fi
+          sudo cp -a /var/local/edcb/. "$PKG/var/local/edcb/"
 
-              # ==================================
-              # 1. Build EDCB
-              # ==================================
+          # 4. Install EMWUI E3
+          mkdir -p "$PKG/var/local/edcb/HttpPublic"
+          mkdir -p "$PKG/var/local/edcb/Setting"
+          cp -a "$GITHUB_WORKSPACE/webui/HttpPublic/." "$PKG/var/local/edcb/HttpPublic/"
+          cp -a "$GITHUB_WORKSPACE/webui/Setting/." "$PKG/var/local/edcb/Setting/"
 
-              cd /src/edcb/Document/Unix
+          mkdir -p "$PKG/usr/share/doc/edcb"
+          cp "$GITHUB_WORKSPACE/webui/LICENSE"* "$PKG/usr/share/doc/edcb/" 2>/dev/null || true
+          find "$GITHUB_WORKSPACE/edcb" -maxdepth 2 -iname "LICENSE*" -type f -exec cp {} "$PKG/usr/share/doc/edcb/" \;
 
-              make -j"$(nproc)"
+          # 5. systemd service
+          cat > "$PKG/usr/lib/systemd/system/edcb.service" <<'EOF'
+          [Unit]
+          Description=EDCB EPG and Recording Server
+          After=network.target
 
-              # Build extra tools
-              make extra -j"$(nproc)"
+          [Service]
+          Type=simple
+          User=edcb
+          WorkingDirectory=/var/local/edcb
+          ExecStart=/usr/local/bin/EpgTimerSrv
+          Restart=always
+          StandardError=journal
+          StandardOutput=null
+          TimeoutStopSec=50
 
-              # ==================================
-              # 2. Install into Debian container
-              # ==================================
+          [Install]
+          WantedBy=multi-user.target
+          EOF
 
-              mkdir -p /var/local/edcb
+          # 6. Debian control file
+          VERSION="${PACKAGE_VERSION:-1.0.0}-${GITHUB_RUN_NUMBER:-0}"
+          cat > "$PKG/DEBIAN/control" <<EOF
+          Package: edcb
+          Version: ${VERSION}
+          Section: video
+          Priority: optional
+          Architecture: amd64
+          Maintainer: NHKRoku
+          Depends: libc6, libstdc++6, libgcc-s1, liblua5.2-0, lua-zlib, libssl3t64, adduser
+          Description: EDCB with EMWUI 3
+           EDCB Linux EPG and recording server.
+           Includes EMWUI 3 Material WebUI and extra tools.
+          EOF
 
-              make install
-              make install_extra
+          # 7. postinst
+          cat > "$PKG/DEBIAN/postinst" <<'EOF'
+          #!/bin/sh
+          set -e
 
-              make setup_ini
+          if ! getent group edcb >/dev/null; then
+            addgroup --system edcb
+          fi
 
-              # ==================================
-              # 3. Create package directory
-              # ==================================
+          if ! getent passwd edcb >/dev/null; then
+            adduser --system \
+              --ingroup edcb \
+              --home /var/local/edcb \
+              --no-create-home \
+              --disabled-login \
+              edcb
+          fi
 
-              PKG=/tmp/edcb-package
+          chown -R edcb:edcb /var/local/edcb
+          systemctl daemon-reload || true
 
-              mkdir -p "$PKG/DEBIAN"
-              mkdir -p "$PKG/usr/local/bin"
-              mkdir -p "$PKG/usr/local/lib"
-              mkdir -p "$PKG/usr/lib/systemd/system"
-              mkdir -p "$PKG/var/local/edcb"
+          exit 0
+          EOF
 
-              # Copy EDCB binaries
-              cp -a /usr/local/bin/. \
-                "$PKG/usr/local/bin/"
+          # 8. postrm
+          cat > "$PKG/DEBIAN/postrm" <<'EOF'
+          #!/bin/sh
+          set -e
 
-              # Copy EDCB libraries
-              if [ -d /usr/local/lib/edcb ]; then
-                cp -a /usr/local/lib/edcb \
-                  "$PKG/usr/local/lib/"
+          systemctl daemon-reload || true
+
+          exit 0
+          EOF
+
+          sudo chown -R root:root "$PKG/usr/local" "$PKG/usr/lib" "$PKG/var/local/edcb" "$PKG/usr/share/doc/edcb"
+          chmod -R a+rX "$PKG/usr/local" "$PKG/var/local/edcb" "$PKG/usr/share/doc/edcb"
+          chmod 0644 "$PKG/usr/lib/systemd/system/edcb.service"
+          chmod 0644 "$PKG/DEBIAN/control"
+          chmod 0755 "$PKG/DEBIAN/postinst" "$PKG/DEBIAN/postrm"
+
+          # 9. Check ELF dependencies
+          find "$PKG/usr/local" -type f -print0 |
+          while IFS= read -r -d "" f; do
+            if file "$f" | grep -q ELF; then
+              LD_LIBRARY_PATH="/usr/local/lib:/usr/local/lib/edcb:${LD_LIBRARY_PATH:-}" ldd "$f" > /tmp/edcb-ldd.txt || true
+
+              if grep -q "not found" /tmp/edcb-ldd.txt; then
+                cat /tmp/edcb-ldd.txt
+                echo "Missing runtime library: $f"
+                exit 1
               fi
+            fi
+          done
 
-              # Copy default settings
-              cp -a /var/local/edcb/. \
-                "$PKG/var/local/edcb/"
+          # 10. Build .deb
+          dpkg-deb --root-owner-group \
+            --build "$PKG" \
+            "$GITHUB_WORKSPACE/dist/edcb_${VERSION}_amd64.deb"
 
-              # ==================================
-              # 4. Install EMWUI E3
-              # ==================================
+          dpkg-deb --info "$GITHUB_WORKSPACE/dist/edcb_${VERSION}_amd64.deb"
+          echo "EDCB build completed!"
 
-              mkdir -p "$PKG/var/local/edcb/HttpPublic"
-              mkdir -p "$PKG/var/local/edcb/Setting"
-
-              cp -a /src/webui/HttpPublic/. \
-                "$PKG/var/local/edcb/HttpPublic/"
-
-              cp -a /src/webui/Setting/. \
-                "$PKG/var/local/edcb/Setting/"
-
-              # Copy WebUI license
-              mkdir -p "$PKG/usr/share/doc/edcb"
-
-              cp /src/webui/LICENSE \
-                "$PKG/usr/share/doc/edcb/EMWUI-LICENSE"
-
-              # Copy EDCB license if present
-              find /src/edcb -maxdepth 2 \
-                -iname "LICENSE*" -type f \
-                -exec cp {} "$PKG/usr/share/doc/edcb/" \;
-
-              # ==================================
-              # 5. Create systemd service
-              # ==================================
-
-              cat > "$PKG/usr/lib/systemd/system/edcb.service" <<EOF
-              [Unit]
-              Description=EDCB EPG and Recording Server
-              After=network.target
-
-              [Service]
-              Type=simple
-              User=edcb
-              WorkingDirectory=/var/local/edcb
-              ExecStart=/usr/local/bin/EpgTimerSrv
-              Restart=always
-              StandardError=journal
-              StandardOutput=null
-              TimeoutStopSec=50
-
-              [Install]
-              WantedBy=multi-user.target
-              EOF
-
-              # ==================================
-              # 6. Debian control file
-              # ==================================
-
-              VERSION="${PACKAGE_VERSION}-${GITHUB_RUN_NUMBER}"
-
-              cat > "$PKG/DEBIAN/control" <<EOF
-              Package: edcb
-              Version: ${VERSION}
-              Section: video
-              Priority: optional
-              Architecture: amd64
-              Maintainer: NHKRoku
-              Depends: libc6, libstdc++6, libgcc-s1, liblua5.2-0, lua-zlib, libssl3t64, adduser
-              Description: EDCB with EMWUI 3
-               EDCB Linux EPG and recording server.
-               Includes EMWUI 3 Material WebUI and extra tools.
-              EOF
-
-              # ==================================
-              # 7. Post-install script
-              # ==================================
-
-              cat > "$PKG/DEBIAN/postinst" <<EOF
-              #!/bin/sh
-              set -e
-
-              if ! getent group edcb >/dev/null; then
-                addgroup --system edcb
-              fi
-
-              if ! getent passwd edcb >/dev/null; then
-                adduser --system \
-                  --ingroup edcb \
-                  --home /var/local/edcb \
-                  --no-create-home \
-                  --disabled-login \
-                  edcb
-              fi
-
-              chown -R edcb:edcb /var/local/edcb
-
-              systemctl daemon-reload || true
-
-              exit 0
-              EOF
-
-              chmod 755 "$PKG/DEBIAN/postinst"
-
-              # ==================================
-              # 8. Post-remove script
-              # ==================================
-
-              cat > "$PKG/DEBIAN/postrm" <<EOF
-              #!/bin/sh
-              set -e
-
-              systemctl daemon-reload || true
-
-              exit 0
-              EOF
-
-              chmod 755 "$PKG/DEBIAN/postrm"
-
-              # ==================================
-              # 9. Check ELF dependencies
-              # ==================================
-
-              find "$PKG/usr/local" -type f -print0 |
-              while IFS= read -r -d "" f; do
-                if file "$f" | grep -q ELF; then
-                  ldd "$f" > /tmp/edcb-ldd.txt || true
-
-                  if grep -q "not found" /tmp/edcb-ldd.txt; then
-                    cat /tmp/edcb-ldd.txt
-                    echo "Missing runtime library: $f"
-                    exit 1
-                  fi
-                fi
-              done
-
-              # ==================================
-              # 10. Build Debian package
-              # ==================================
-
-              dpkg-deb --root-owner-group \
-                --build "$PKG" \
-                "/src/dist/edcb_${VERSION}_amd64.deb"
-
-              # Verify package
-              dpkg-deb --info \
-                "/src/dist/edcb_${VERSION}_amd64.deb"
-
-              echo "EDCB Debian 13 build completed!"
-            '
-
-      # Upload artifact
       - name: Upload Debian package
         uses: actions/upload-artifact@v4
         with:
