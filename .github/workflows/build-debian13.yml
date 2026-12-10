@@ -84,6 +84,7 @@ jobs:
             cp -a /usr/local/lib/edcb "$PKG/usr/local/lib/"
           fi
           sudo cp -a /var/local/edcb/. "$PKG/var/local/edcb/"
+          sudo chown -R "$(id -u):$(id -g)" "$PKG"
 
           # 4. Install EMWUI E3
           mkdir -p "$PKG/var/local/edcb/HttpPublic"
